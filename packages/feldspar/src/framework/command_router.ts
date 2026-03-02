@@ -1,4 +1,4 @@
-import { Command, CommandSystem, CommandUI, Response, isCommandSystem, isCommandSystemDonate, isCommandUI } from './types/commands'
+import { Command, CommandSystem, CommandUI, Response, isCommandSystem, isCommandSystemDonate, isCommandSystemExit, isCommandUI } from './types/commands'
 import { Bridge, CommandHandler, ResponseSystemDonate } from './types/modules'
 import ReactEngine from './visualization/react/engine'
 
@@ -34,6 +34,13 @@ export default class CommandRouter implements CommandHandler {
           value: result
         }
       }
+    }
+
+    // For exit commands, show the end page and stop the run cycle
+    if (isCommandSystemExit(command)) {
+      await this.bridge.send(command)
+      this.visualizationEngine.renderPage({ __type__: 'PropsUIPageEnd' })
+      throw new Error('[CommandRouter] Application exit')
     }
 
     // For other system commands
