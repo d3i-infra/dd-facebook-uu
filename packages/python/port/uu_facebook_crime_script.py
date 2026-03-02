@@ -1,21 +1,16 @@
-import zipfile
 import json
 import logging
 
-
-import pandas as pd
-
 import port.api.props as props
-import port.api.d3i_props as d3i_props
 import port.helpers.port_helpers as ph
-
+import port.helpers.validate as validate
 import port.platforms.facebook as fb
 
 logger = logging.getLogger(__name__)
 
 SUBMIT_FILE_HEADER = props.Translatable({
-    "en": "Select a Facebook file", 
-    "nl": "Selecteer een Facebook zipfile in JSON format",
+    "en": "Select a Facebook file",
+    "nl": "Selecteer een Facebook bestand",
 })
 
 REVIEW_DATA_HEADER = props.Translatable({
@@ -95,26 +90,11 @@ def process(session_id: str):
 
 def validate_the_participants_input(zip_file: str) -> bool:
     """
-    Check if the participant actually submitted a zipfile
-    Returns True if participant submitted a zipfile, otherwise False
+    Validate that the participant submitted a recognisable Facebook zip file.
 
-    In reality you need to do a lot more validation.
-    Some things you could check:
-    - Check if the the file(s) are the correct format (json, html, binary, etc.)
-    - If the files are in the correct language
+    Uses the DDP_CATEGORIES known-file list to check both that the file is a
+    valid zip and that its contents match a Facebook JSON or HTML export.
+    Returns True on success, False otherwise.
     """
-
-    try:
-        with zipfile.ZipFile(zip_file) as zf:
-            return True
-    except zipfile.BadZipFile:
-        return False
-
-
-# follows = fb.who_youve_followed_to_df(test_zip)
-# likes_and_reactions = fb.likes_and_reactions_to_df(test_zip)
-
-# filtered_likes_and_reactions = filtered_likes_and_reactions(likes_and_reactions, follows)
-# filtered_likes_and_reactions = fb.filter_likes_by_follows(fb.likes_and_reactions_to_df(test_zip), fb.who_youve_followed_to_df(test_zip))
-
-# rview = fb.recently_viewed_to_df(test_zip)
+    result = validate.validate_zip(fb.DDP_CATEGORIES, zip_file)
+    return result.get_status_code_id() == 0

@@ -560,3 +560,78 @@ def read_csv_from_bytes_to_df(json_bytes: io.BytesIO) -> pd.DataFrame:
         1    Bob   25
     """
     return pd.DataFrame(read_csv_from_bytes(json_bytes))
+
+
+def read_html_items_from_bytes(html_bytes: io.BytesIO) -> list[list[str]]:
+    """
+    Extracts text items from HTML bytes by collecting text from each <li> element.
+
+    Used for parsing Facebook HTML export files, where each data record appears
+    as a list item containing text and a timestamp.
+
+    Args:
+        html_bytes (io.BytesIO): HTML content as BytesIO.
+
+    Returns:
+        list[list[str]]: Each inner list contains the non-empty text strings from
+                         one top-level <li> element.
+
+    Examples::
+
+        >>> buf = io.BytesIO(b'<ul><li><div>Item</div><div>Jan 1, 2024</div></li></ul>')
+        >>> read_html_items_from_bytes(buf)
+        [['Item', 'Jan 1, 2024']]
+    """
+    from html.parser import HTMLParser
+
+    class LiTextExtractor(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.items: list[list[str]] = []
+            self._li_depth = 0
+            self._current_texts: list[str] = []
+            self._skip_depth = 0
+            self._skip_tags = {"script", "style"}
+
+        def handle_starttag(self, tag, attrs):
+            tag = tag.lower()
+            if tag in self._skip_tags:
+                self._skip_depth += 1
+            if self._skip_depth > 0:
+                return
+            if tag == "li":
+                self._li_depth += 1
+                if self._li_depth == 1:
+                    self._current_texts = []
+
+        def handle_endtag(self, tag):
+            tag = tag.lower()
+            if tag in self._skip_tags:
+                self._skip_depth -= 1
+                return
+            if self._skip_depth > 0:
+                return
+            if tag == "li":
+                if self._li_depth == 1 and self._current_texts:
+                    self.items.append(self._current_texts[:])
+                    self._current_texts = []
+                if self._li_depth > 0:
+                    self._li_depth -= 1
+
+        def handle_data(self, data):
+            if self._skip_depth > 0:
+                return
+            if self._li_depth >= 1:
+                text = data.strip()
+                if text:
+                    self._current_texts.append(text)
+
+    try:
+        html_bytes.seek(0)
+        html_content = html_bytes.read().decode("utf-8", errors="replace")
+        parser = LiTextExtractor()
+        parser.feed(html_content)
+        return parser.items
+    except Exception as e:
+        logger.error("Could not parse HTML: %s", e)
+        return []

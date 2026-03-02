@@ -1,3 +1,3 @@
-from port.main import start
+from port.main import start, start_example
 
-__all__ = ["start"]
+__all__ = ["start", "start_example"]

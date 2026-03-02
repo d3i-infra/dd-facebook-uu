@@ -8,7 +8,7 @@ function App() {
   return (
     <div className="App">
       <ScriptHostComponent
-        workerUrl="./d3i_py_worker.js"
+        workerUrl={import.meta.env.VITE_WORKER_URL || './d3i_py_worker.js'}
         standalone={import.meta.env.DEV}
         factories={[
           new DataSubmissionPageFactory({

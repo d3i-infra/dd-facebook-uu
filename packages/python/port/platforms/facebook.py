@@ -1,13 +1,16 @@
 """
 Facebook
 
-This module contains an example flow of a Facebook data donation study
+This module contains extraction logic for Facebook data donation studies.
 
-Assumptions:
-It handles DDPs in the english language with filetype JSON.
+Supports DDPs in the English language in both JSON and HTML file formats.
 """
 
 import logging
+import re
+import zipfile
+from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 
@@ -34,33 +37,69 @@ DDP_CATEGORIES = [
 "subscription_for_no_ads.json", "other_categories_used_to_reach_you.json", "ads_feedback_activity.json", "ads_personalization_consent.json", "advertisers_you've_interacted_with.json", "advertisers_using_your_activity_or_information.json", "story_views_in_past_7_days.json", "ad_preferences.json", "groups_you've_searched_for.json", "your_search_history.json", "primary_public_location.json", "timezone.json", "primary_location.json", "your_privacy_jurisdiction.json", "people_and_friends.json", "ads_interests.json", "notifications.json", "notification_of_meta_privacy_policy_update.json", "recently_viewed.json", "recently_visited.json", "your_avatar.json", "meta_avatars_post_backgrounds.json", "contacts_sync_settings.json", "timezone.json", "autofill_information.json", "profile_information.json", "profile_update_history.json", "your_transaction_survey_information.json", "your_recently_followed_history.json", "your_recently_used_emojis.json", "no-data.txt", "navigation_bar_activity.json", "pages_and_profiles_you_follow.json", "pages_you've_liked.json", "your_saved_items.json", "fundraiser_posts_you_likely_viewed.json", "your_fundraiser_donations_information.json", "your_event_responses.json", "event_invitations.json", "your_event_invitation_links.json", "likes_and_reactions_1.json", "your_uncategorized_photos.json", "payment_history.json", "no-data.txt", "your_answers_to_membership_questions.json", "your_group_membership_activity.json", "your_contributions.json", "group_posts_and_comments.json", "your_comments_in_groups.json", "instant_games.json", "your_page_or_groups_badges.json", "instant_games_usage_data.json", "no-data.txt", "who_you've_followed.json", "people_you_may_know.json", "received_friend_requests.json", "your_friends.json", "who_you've_followed.json",
         ],
     ),
+    DDPCategory(
+        id="html_en",
+        ddp_filetype=DDPFiletype.HTML,
+        language=Language.EN,
+        known_files=[
+            "index.html",
+            "profile_information.html",
+            "timeline.html",
+            "likes_and_reactions_1.html",
+            "recently_viewed.html",
+            "recently_visited.html",
+            "your_search_history.html",
+            "your_friends.html",
+            "notifications.html",
+            "ads_interests.html",
+            "your_group_membership_activity.html",
+            "pages_and_profiles_you_follow.html",
+            "your_posts_and_stories.html",
+            "profile_update_history.html",
+        ],
+    ),
 ]
 
+# Regex to identify the start of a Facebook HTML export timestamp.
+# Matches "Dec 30, 2023", "December 30, 2023", "30 Dec 2023", etc.
+_TIMESTAMP_RE = re.compile(
+    r"^(?:"
+    r"[A-Z][a-z]{1,8}\.?\s+\d{1,2},?\s+\d{4}"  # "Dec 30, 2023" / "December 30, 2023"
+    r"|\d{1,2}\s+[A-Z][a-z]{1,8}\.?\s+\d{4}"    # "30 Dec 2023"
+    r")"
+)
 
-""" def who_youve_followed_to_df(facebook_zip: str) -> pd.DataFrame:
 
-    b = eh.extract_file_from_zip(facebook_zip, "who_you_ve_followed.json")
-    d = eh.read_json_from_bytes(b)
+def _parse_facebook_html_timestamp(text: str) -> str:
+    """Convert a Facebook HTML export timestamp string to ISO 8601 format."""
+    # Strip trailing timezone indicators like "UTC+1", "UTC-5", bare "UTC"
+    text = re.sub(r"\s+UTC[+-]?\d*\s*$", "", text.strip())
 
-    out = pd.DataFrame()
-    datapoints = []
+    formats = [
+        "%b %d, %Y, %I:%M %p",    # "Dec 30, 2023, 12:11 PM"
+        "%B %d, %Y, %I:%M %p",    # "December 30, 2023, 12:11 PM"
+        "%b %d, %Y at %I:%M %p",  # "Dec 30, 2023 at 12:11 PM"
+        "%B %d, %Y at %I:%M %p",  # "December 30, 2023 at 12:11 PM"
+        "%b %d, %Y",              # "Dec 30, 2023"
+        "%B %d, %Y",              # "December 30, 2023"
+        "%d %b %Y at %I:%M %p",  # "30 Dec 2023 at 12:11 PM"
+        "%d %B %Y at %I:%M %p",  # "30 December 2023 at 12:11 PM"
+        "%d %b %Y",              # "30 Dec 2023"
+        "%d %B %Y",              # "30 December 2023"
+    ]
 
-    try:
-        items = d["following_v3"]  # pyright: ignore
-        for item in items:
-            datapoints.append((
-                eh.fix_latin1_string(item.get("name", "")),
-                eh.epoch_to_iso(item.get("timestamp", {}))
-            ))
+    for fmt in formats:
+        try:
+            dt = datetime.strptime(text, fmt)
+            return dt.isoformat()
+        except ValueError:
+            continue
 
-        out = pd.DataFrame(datapoints, columns=["Name", "Timestamp"]) #pyright: ignore
+    logger.debug("Could not parse Facebook HTML timestamp: %s", text)
+    return text
 
-    except Exception as e:
-        logger.error("Exception caught: %s", e)
 
-    return out """
-
-# New because of the name of the file (temp, needs better solution)
+# ── JSON extraction functions ────────────────────────────────────────────────
 
 def who_youve_followed_to_df(facebook_zip: str) -> pd.DataFrame:
 
@@ -226,7 +265,7 @@ def your_search_history_to_df(facebook_zip: str) -> pd.DataFrame:
             ))
 
         out = pd.DataFrame(datapoints, columns=["Zoekterm", "Datum"]) #pyright: ignore
-        
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
@@ -275,44 +314,6 @@ def ads_interests_to_df(facebook_zip: str) -> pd.DataFrame:
     return out
 
 
-""" def recently_viewed_to_df(facebook_zip: str) -> pd.DataFrame:
-    b = eh.extract_file_from_zip(facebook_zip, "recently_viewed.json")
-    d = eh.read_json_from_bytes(b)
-
-    out = pd.DataFrame()
-    datapoints = []
-
-    try:
-        items = d["recently_viewed"] # pyright: ignore
-        for item in items:
-
-            if "entries" in item:
-                for entry in item["entries"]:
-                    datapoints.append((
-                        eh.fix_latin1_string(item.get("name", "")),
-                        eh.fix_latin1_string(entry.get("data", {}).get("name", "")),
-                        entry.get("data", {}).get("uri", ""),
-                        eh.epoch_to_iso(entry.get("timestamp", ""))
-                    ))
-
-            # The nesting goes deeper
-            if "children" in item:
-                for child in item["children"]:
-                    for entry in child["entries"]:
-                        datapoints.append((
-                            eh.fix_latin1_string(child.get("name", "")),
-                            eh.fix_latin1_string(entry.get("data", {}).get("name", "")),
-                            entry.get("data", {}).get("uri", ""),
-                            eh.epoch_to_iso(entry.get("timestamp", ""))
-                        ))
-
-        out = pd.DataFrame(datapoints, columns=["Watched", "Name", "Link", "Date"]) #pyright: ignore
-
-    except Exception as e:
-        logger.error("Exception caught: %s", e)
-
-    return out """
-
 def recently_viewed_to_df(facebook_zip: str) -> pd.DataFrame:
     b = eh.extract_file_from_zip(facebook_zip, "recently_viewed.json")
     d = eh.read_json_from_bytes(b)
@@ -324,12 +325,10 @@ def recently_viewed_to_df(facebook_zip: str) -> pd.DataFrame:
             # Skip Marketplace Interactions
             if item.get("name", "") == "Marketplace Interactions":
                 continue
-            
+
             if "entries" in item:
                 for entry in item["entries"]:
-                    # Extract watch_time if available (for categories like "Time Spent")
                     watch_time = entry.get("data", {}).get("watch_time", "")
-                    
                     datapoints.append((
                         eh.fix_latin1_string(item.get("name", "")),
                         eh.fix_latin1_string(entry.get("data", {}).get("name", "")),
@@ -337,20 +336,15 @@ def recently_viewed_to_df(facebook_zip: str) -> pd.DataFrame:
                         eh.epoch_to_iso(entry.get("timestamp", "")),
                         watch_time
                     ))
-            
-            # The nesting goes deeper
+
             if "children" in item:
                 for child in item["children"]:
-                    # Skip Marketplace-related children as well
                     if "Marketplace" in child.get("name", ""):
                         continue
-                    
                     for entry in child["entries"]:
-                        # Extract watch_time or watch_position_seconds if available
                         watch_time = entry.get("data", {}).get("watch_time", "")
                         if not watch_time:
                             watch_time = entry.get("data", {}).get("watch_position_seconds", "")
-                        
                         datapoints.append((
                             eh.fix_latin1_string(child.get("name", "")),
                             eh.fix_latin1_string(entry.get("data", {}).get("name", "")),
@@ -358,7 +352,7 @@ def recently_viewed_to_df(facebook_zip: str) -> pd.DataFrame:
                             eh.epoch_to_iso(entry.get("timestamp", "")),
                             watch_time
                         ))
-        
+
         out = pd.DataFrame(datapoints, columns=["Watched", "Name", "Link", "Date", "Watch Time (seconds)"])  # pyright: ignore
     except Exception as e:
         logger.error("Exception caught: %s", e)
@@ -385,7 +379,7 @@ def recently_visited_to_df(facebook_zip: str) -> pd.DataFrame:
                     ))
 
         out = pd.DataFrame(datapoints, columns=["Watched", "Name", "Link", "Date"]) #pyright: ignore
-        
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
@@ -430,7 +424,7 @@ def your_event_responses_to_df(facebook_zip: str) -> pd.DataFrame:
                 eh.epoch_to_iso(item.get("start_timestamp", ""))
             ))
 
-        out = pd.DataFrame(datapoints_sorted, columns=["Name", "Timestamp"]) #pyright: ignore
+        out = pd.DataFrame(datapoints, columns=["Name", "Timestamp"]) #pyright: ignore
 
     except Exception as e:
         logger.error("Exception caught: %s", e)
@@ -458,13 +452,12 @@ def group_posts_and_comments_to_df(facebook_zip: str) -> pd.DataFrame:
                 eh.find_item(denested_dict, "url"),
             ))
 
-        out = pd.DataFrame(datapoints_sorted, columns=["Title", "Post", "Date", "Url"]) #pyright: ignore
+        out = pd.DataFrame(datapoints, columns=["Title", "Post", "Date", "Url"]) #pyright: ignore
 
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
     return out
-
 
 
 def your_answers_to_membership_questions_to_df(facebook_zip: str) -> pd.DataFrame:
@@ -476,7 +469,6 @@ def your_answers_to_membership_questions_to_df(facebook_zip: str) -> pd.DataFram
     datapoints = []
 
     try:
-                  
         items = d["group_membership_questions_answers_v2"]["group_answers"]  # pyright: ignore
         for item in items:
             datapoints.append((
@@ -510,7 +502,7 @@ def your_comments_in_groups_to_df(facebook_zip: str) -> pd.DataFrame:
                 eh.epoch_to_iso(eh.find_item(denested_dict, "timestamp")),
             ))
 
-        out = pd.DataFrame(datapoints_sorted, columns=["Title", "Comment", "Group", "Timestamp"]) #pyright: ignore
+        out = pd.DataFrame(datapoints, columns=["Title", "Comment", "Group", "Timestamp"]) #pyright: ignore
 
     except Exception as e:
         logger.error("Exception caught: %s", e)
@@ -537,12 +529,11 @@ def your_group_membership_activity_to_df(facebook_zip: str) -> pd.DataFrame:
             ))
 
         out = pd.DataFrame(datapoints, columns=["Title", "Group name", "Timestamp"]) #pyright: ignore
-        
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
     return out
-
 
 
 def pages_and_profiles_you_follow_to_df(facebook_zip: str) -> pd.DataFrame:
@@ -561,7 +552,7 @@ def pages_and_profiles_you_follow_to_df(facebook_zip: str) -> pd.DataFrame:
             ))
 
         out = pd.DataFrame(datapoints, columns=["Title", "Timestamp"]) #pyright: ignore
-        
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
@@ -585,7 +576,7 @@ def pages_youve_liked_to_df(facebook_zip: str) -> pd.DataFrame:
             ))
 
         out = pd.DataFrame(datapoints, columns=["Name", "Url", "Timestamp"]) # pyright: ignore
-        
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
@@ -607,13 +598,12 @@ def your_saved_items_to_df(facebook_zip: str) -> pd.DataFrame:
                 eh.epoch_to_iso(item.get("timestamp", ""))
             ))
 
-        out = pd.DataFrame(datapoints_sorted, columns=["Title", "Timestamp"]) #pyright: ignore
-        
+        out = pd.DataFrame(datapoints, columns=["Title", "Timestamp"]) #pyright: ignore
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
     return out
-
 
 
 def comments_to_df(facebook_zip: str) -> pd.DataFrame:
@@ -634,54 +624,18 @@ def comments_to_df(facebook_zip: str) -> pd.DataFrame:
                 eh.epoch_to_iso(eh.find_item(denested_dict, "timestamp")),
             ))
 
-        out = pd.DataFrame(datapoints_sorted, columns=["Title", "Comment", "Timestamp"]) #pyright: ignore
-        
+        out = pd.DataFrame(datapoints, columns=["Title", "Comment", "Timestamp"]) #pyright: ignore
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
     return out
 
 
-""" def likes_and_reactions_to_df(instagram_zip: str) -> pd.DataFrame:
-    # likes_and_reactions_x
-    
-    out = pd.DataFrame()
-    datapoints = []
-    i = 1
-
-    while True:
-        b = eh.extract_file_from_zip(instagram_zip, f"likes_and_reactions_{i}.json")
-        d = eh.read_json_from_bytes(b)
-
-        if not d:
-            break
-
-        try:
-            for item in d:
-                denested_dict = eh.dict_denester(item)
-
-                datapoints.append((
-                    eh.fix_latin1_string(eh.find_item(denested_dict, "title")),
-                    eh.fix_latin1_string(eh.find_item(denested_dict, "reaction-reaction")),
-                    eh.epoch_to_iso(eh.find_item(denested_dict, "timestamp")),
-                ))
-
-            i += 1
-
-        except Exception as e:
-            logger.error("Exception caught: %s", e)
-            return pd.DataFrame()
-
-    out = pd.DataFrame(datapoints, columns=["Title", "Reaction", "Timestamp"]) #pyright: ignore
-
-    return out """
-
-# In this case, we need to keep the URL and use the Name to establish which might be public
-
 def likes_and_reactions_to_df(facebook_zip: str) -> pd.DataFrame:
     """
-    Extract likes and reactions data from Facebook export
-    Returns DataFrame with Timestamp, Media, Reaction, URL, and Name columns
+    Extract likes and reactions data from Facebook JSON export.
+    Returns DataFrame with Timestamp, Media, Reaction, URL, and Name columns.
     """
 
     out = pd.DataFrame()
@@ -695,19 +649,13 @@ def likes_and_reactions_to_df(facebook_zip: str) -> pd.DataFrame:
     if d:
         try:
             for item in d:
-                # Extract timestamp directly
                 timestamp = eh.epoch_to_iso(item.get("timestamp"))
-                
-                # Extract media count
                 media_list = item.get("media", [])
                 media = str(len(media_list)) if media_list else "0"
-                
-                # Extract reaction, URL, and name from label_values
                 reaction = None
                 url = None
                 name = None
                 label_values = item.get("label_values", [])
-                
                 for label_item in label_values:
                     if label_item.get("label") == "Reaction":
                         reaction = eh.fix_latin1_string(label_item.get("value"))
@@ -715,20 +663,13 @@ def likes_and_reactions_to_df(facebook_zip: str) -> pd.DataFrame:
                         url = label_item.get("value")
                     elif label_item.get("label") == "Name":
                         name = eh.fix_latin1_string(label_item.get("value"))
-
-                datapoints.append((
-                    timestamp,
-                    media,
-                    reaction,
-                    url,
-                    name
-                ))
+                datapoints.append((timestamp, media, reaction, url, name))
 
         except Exception as e:
             logger.error("Exception caught: %s", e)
             return pd.DataFrame()
 
-    # Now process numbered files
+    # Process numbered files
     while True:
         b = eh.extract_file_from_zip(facebook_zip, f"likes_and_reactions_{i}.json")
         d = eh.read_json_from_bytes(b)
@@ -738,19 +679,13 @@ def likes_and_reactions_to_df(facebook_zip: str) -> pd.DataFrame:
 
         try:
             for item in d:
-                # Extract timestamp directly
                 timestamp = eh.epoch_to_iso(item.get("timestamp"))
-                
-                # Extract media count
                 media_list = item.get("media", [])
                 media = str(len(media_list)) if media_list else "0"
-                
-                # Extract reaction, URL, and name from label_values
                 reaction = None
                 url = None
                 name = None
                 label_values = item.get("label_values", [])
-                
                 for label_item in label_values:
                     if label_item.get("label") == "Reaction":
                         reaction = eh.fix_latin1_string(label_item.get("value"))
@@ -758,15 +693,7 @@ def likes_and_reactions_to_df(facebook_zip: str) -> pd.DataFrame:
                         url = label_item.get("value")
                     elif label_item.get("label") == "Name":
                         name = eh.fix_latin1_string(label_item.get("value"))
-
-                datapoints.append((
-                    timestamp,
-                    media,
-                    reaction,
-                    url,
-                    name
-                ))
-
+                datapoints.append((timestamp, media, reaction, url, name))
             i += 1
 
         except Exception as e:
@@ -774,8 +701,8 @@ def likes_and_reactions_to_df(facebook_zip: str) -> pd.DataFrame:
             return pd.DataFrame()
 
     out = pd.DataFrame(datapoints, columns=["Timestamp", "Media", "Reaction", "URL", "Name"])
-
     return out
+
 
 def your_comment_active_days_to_df(facebook_zip: str) -> pd.DataFrame:
     b = eh.extract_file_from_zip(facebook_zip, "your_comment_active_days.json")
@@ -793,12 +720,11 @@ def your_comment_active_days_to_df(facebook_zip: str) -> pd.DataFrame:
             ))
 
         out = pd.DataFrame(datapoints, columns=["Label", "Value"]) #pyright: ignore
-        
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
     return out
-
 
 
 def your_pages_to_df(facebook_zip: str) -> pd.DataFrame:
@@ -818,7 +744,7 @@ def your_pages_to_df(facebook_zip: str) -> pd.DataFrame:
             ))
 
         out = pd.DataFrame(datapoints, columns=["Name", "Url", "Timestamp"]) #pyright: ignore
-        
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
@@ -840,7 +766,7 @@ def story_reactions_to_df(facebook_zip: str) -> pd.DataFrame:
             ))
 
         out = pd.DataFrame(datapoints, columns=["Titel"]) #pyright: ignore
-        
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
@@ -862,414 +788,190 @@ def your_posts_check_ins_to_df(facebook_zip: str) -> pd.DataFrame:
             ))
 
         out = pd.DataFrame(datapoints, columns=["Title", "Timestamp"]) #pyright: ignore
-        
+
     except Exception as e:
         logger.error("Exception caught: %s", e)
 
     return out
 
-#def filter_likes_by_follows(likes_df: pd.DataFrame, follows_df: pd.DataFrame) -> pd.DataFrame:
-#    """
-#    Filter likes and reactions to include those where:
-#    - The Name is in the follows list, OR
-#    - The URL contains "groups"
-#    
-#    Args:
-#        likes_df: DataFrame from likes_and_reactions_to_df()
-#        follows_df: DataFrame with follows data containing 'Name' column
-#    
-#    Returns:
-#        Filtered DataFrame with likes/reactions to followed accounts or group posts
-#    """
-#    
-#    if likes_df.empty or follows_df.empty:
-#        return pd.DataFrame()
-#    
-#    # Get set of followed names for efficient lookup
-#    followed_names = set(follows_df['Name'].dropna())
-#    
-#    # Create boolean masks
-#    is_followed = likes_df['Name'].isin(followed_names)
-#    is_group = likes_df['URL'].str.contains('groups', na=False)
-#    
-#    # Filter to include rows that match either condition (OR)
-#    filtered_df = likes_df[is_followed | is_group].copy()
-#    
-#    return filtered_df
 
 def filter_likes_by_follows(likes_df: pd.DataFrame, follows_df: pd.DataFrame) -> pd.DataFrame:
     """
     Filter likes and reactions to include those where:
     - The Name is in the follows list, OR
     - The URL contains "groups"
-    
+
     Args:
         likes_df: DataFrame from likes_and_reactions_to_df()
         follows_df: DataFrame with follows data containing 'Name' column
-    
+
     Returns:
         Filtered DataFrame with likes/reactions to followed accounts or group posts
     """
-    
+
     if likes_df.empty or follows_df.empty:
         return pd.DataFrame()
-    
-    # Get set of followed names for efficient lookup
+
     followed_names = set(follows_df['Name'].dropna())
-    
-    # Create boolean masks
     is_followed = likes_df['Name'].isin(followed_names)
     is_group = likes_df['URL'].str.contains('groups', na=False)
-    
-    # Filter to include rows that match either condition (OR)
     filtered_df = likes_df[is_followed | is_group].copy()
-    
-    # Reset index to avoid any indexing issues
     filtered_df = filtered_df.reset_index(drop=True)
-    
     return filtered_df
 
-""" def extraction(facebook_zip: str) -> list[d3i_props.PropsUIPromptConsentFormTableViz]:
-    tables = [
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_who_youve_followed",
-            data_frame=who_youve_followed_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Who you follow",
-                "nl": "Wie je volgt",
-            }),
-            description=props.Translatable({
-                "en": "This table shows the Facebook profiles and pages you currently follow.",
-                "nl": "Deze tabel toont de Facebook-profielen en -pagina's die je momenteel volgt.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_news_your_locations",
-            data_frame=news_your_locations_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "The locations Facebook news is set to",
-                "nl": "De locaties waar Facebook Nieuws op is ingesteld",
-            }),
-            description=props.Translatable({
-                "en": "This table displays the geographical locations for which your Facebook News feed is configured.",
-                "nl": "Deze tabel toont de geografische locaties waarvoor je Facebook Nieuwsfeed is geconfigureerd.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_notifications",
-            data_frame=notifications_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Notifications Facebook sent you",
-                "nl": "Notificaties die Facebook je stuurde",
-            }),
-            description=props.Translatable({
-                "en": "This table contains a history of the notifications you've received from Facebook.",
-                "nl": "Deze tabel bevat een overzicht van de notificaties die je van Facebook hebt ontvangen.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_reels_usage",
-            data_frame=facebook_reels_usage_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Interactions with Facebook Reels",
-                "nl": "Interacties met Facebook Reels",
-            }),
-            description=props.Translatable({
-                "en": "This table shows your interactions with Facebook Reels, such as videos you've watched or engaged with.",
-                "nl": "Deze tabel toont je interacties met Facebook Reels, zoals video's die je hebt bekeken of waarmee je hebt gecommuniceerd.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_last_28",
-            data_frame=last_28_days_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "How many videos you watched in the last 28 days",
-                "nl": "Hoeveel video's je de afgelopen 28 dagen hebt bekeken",
-            }),
-            description=props.Translatable({
-                "en": "This table indicates the number of videos you have watched on Facebook in the past 28 days.",
-                "nl": "Deze tabel geeft het aantal video's aan dat je de afgelopen 28 dagen op Facebook hebt bekeken.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_search_history",
-            data_frame=your_search_history_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your search history",
-                "nl": "Je zoekgeschiedenis",
-            }),
-            description=props.Translatable({
-                "en": "This table contains a record of your search queries on Facebook.",
-                "nl": "Deze tabel bevat een overzicht van je zoekopdrachten op Facebook.",
-            }),
-            visualizations=[
-                {
-                    "title": {
-                        "en": "Terms you searched for",
-                        "nl": "Zoektermen waar je naar zocht",
-                    },
-                    "type": "wordcloud",
-                    "textColumn": "Zoekterm",
-                    "tokenize": False,
-                }
-            ]
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_recently_visited",
-            data_frame=recently_visited_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Profiles you visited recently",
-                "nl": "Profielen die je recentelijk hebt bezocht",
-            }),
-            description=props.Translatable({
-                "en": "This table lists the Facebook profiles you have visited most recently.",
-                "nl": "Deze tabel toont de Facebook-profielen die je recentelijk hebt bezocht.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_recently_viewed",
-            data_frame=recently_viewed_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Facebook items you recently viewed",
-                "nl": "Facebook items die je recentelijk hebt bekeken",
-            }),
-            description=props.Translatable({
-                "en": "This table shows the Facebook posts, videos, and other items you have recently viewed.",
-                "nl": "Deze tabel toont de Facebook-posts, video's en andere items die je recentelijk hebt bekeken.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_profile_update_history",
-            data_frame=profile_update_history_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "History of your profile updates",
-                "nl": "Geschiedenis van je profielupdates",
-            }),
-            description=props.Translatable({
-                "en": "This table contains a log of changes you've made to your Facebook profile information.",
-                "nl": "Deze tabel bevat een logboek van de wijzigingen die je in je Facebook-profielinformatie hebt aangebracht.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_likes_and_reactions",
-            data_frame=likes_and_reactions_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Likes and reactions on Facebook",
-                "nl": "Likes en reacties op Facebook",
-            }),
-            description=props.Translatable({
-                "en": "This table shows your likes and reactions to posts, comments, and other content on Facebook.",
-                "nl": "Deze tabel toont je likes en reacties op berichten, commentaren en andere content op Facebook.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_your_group_membership_activity",
-            data_frame=your_group_membership_activity_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Facebook groups you are a member of",
-                "nl": "Facebookgroepen waar je lid van bent",
-            }),
-            description=props.Translatable({
-                "en": "This table lists the Facebook groups you are currently a member of.",
-                "nl": "Deze tabel toont de Facebookgroepen waar je momenteel lid van bent.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_pages_and_profiles_you_follow_to_df",
-            data_frame=pages_and_profiles_you_follow_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Pages and profiles that you follow",
-                "nl": "Pagina's en profielen die je volgt",
-            }),
-            description=props.Translatable({
-                "en": "This table displays the Facebook Pages and profiles that you actively follow.",
-                "nl": "Deze tabel toont de Facebookpagina's en -profielen die je actief volgt.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_pages_youve_liked_to_df",
-            data_frame=pages_youve_liked_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Pages that you have liked",
-                "nl": "Pagina's die je leuk vindt",
-            }),
-            description=props.Translatable({
-                "en": "This table contains a history of the Facebook Pages you have liked.",
-                "nl": "Deze tabel bevat een overzicht van de Facebookpagina's die je leuk vindt.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_your_posts_and_check_ins",
-            data_frame=your_posts_check_ins_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your posts and check-ins",
-                "nl": "Je posts en check-ins",
-            }),
-            description=props.Translatable({
-                "en": "This table shows the posts and places you have checked into on Facebook.",
-                "nl": "Deze tabel toont de berichten en plaatsen waar je op Facebook hebt ingecheckt.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_story_reactions",
-            data_frame=story_reactions_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your story reactions",
-                "nl": "Je story-reacties",
-            }),
-            description=props.Translatable({
-                "en": "This table contains your reactions to Facebook Stories.",
-                "nl": "Deze tabel bevat je reacties op Facebook Stories.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_content_sharing_links_you_created",
-            data_frame=content_sharing_you_have_created_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Links you shared",
-                "nl": "Links die je hebt gedeeld",
-            }),
-            description=props.Translatable({
-                "en": "This table displays the external links you have shared on Facebook.",
-                "nl": "Deze tabel toont de externe links die je op Facebook hebt gedeeld.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_your_friends",
-            data_frame=your_friends_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your friends on Facebook",
-                "nl": "Je vrienden op Facebook",
-            }),
-            description=props.Translatable({
-                "en": "This table lists your current friends on Facebook.",
-                "nl": "Deze tabel toont je huidige vrienden op Facebook.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_ads_interests",
-            data_frame=ads_interests_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your ad interests",
-                "nl": "Je advertentie-interesses",
-            }),
-            description=props.Translatable({
-                "en": "This table shows the interests Facebook has identified for showing you personalized ads.",
-                "nl": "Deze tabel toont de interesses die Facebook heeft geïdentificeerd om je gepersonaliseerde advertenties te tonen.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_your_event_responses",
-            data_frame=your_event_responses_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your event responses",
-                "nl": "Je reacties op evenementen",
-            }),
-            description=props.Translatable({
-                "en": "This table contains your responses (going, interested, declined) to Facebook events.",
-                "nl": "Deze tabel bevat je reacties (gaat, geïnteresseerd, afgewezen) op Facebook-evenementen.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_group_posts_and_comments",
-            data_frame=group_posts_and_comments_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your posts and comments in groups",
-                "nl": "Je berichten en commentaren in groepen",
-            }),
-            description=props.Translatable({
-                "en": "This table shows your posts and comments within Facebook groups.",
-                "nl": "Deze tabel toont je berichten en commentaren in Facebook-groepen.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_your_answers_to_membership_questions",
-            data_frame=your_answers_to_membership_questions_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your answers to group membership questions",
-                "nl": "Je antwoorden op vragen voor groepslidmaatschap",
-            }),
-            description=props.Translatable({
-                "en": "This table contains the answers you provided when requesting to join Facebook groups.",
-                "nl": "Deze tabel bevat de antwoorden die je hebt gegeven bij het aanvragen van lidmaatschap van Facebook-groepen.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_your_comments_in_groups",
-            data_frame=your_comments_in_groups_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your comments in groups",
-                "nl": "Je commentaren in groepen",
-            }),
-            description=props.Translatable({
-                "en": "This table specifically lists the comments you have made in Facebook groups.",
-                "nl": "Deze tabel toont specifiek de commentaren die je in Facebook-groepen hebt geplaatst.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_your_saved_items",
-            data_frame=your_saved_items_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your saved items",
-                "nl": "Je opgeslagen items",
-            }),
-            description=props.Translatable({
-                "en": "This table contains the posts, videos, and other content you have saved on Facebook.",
-                "nl": "Deze tabel bevat de berichten, video's en andere content die je op Facebook hebt opgeslagen.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_comments",
-            data_frame=comments_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Your comments",
-                "nl": "Je commentaren",
-            }),
-            description=props.Translatable({
-                "en": "This table shows all the comments you have made on Facebook posts and other content.",
-                "nl": "Deze tabel toont alle commentaren die je op Facebook-berichten en andere content hebt geplaatst.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_your_comment_active_days",
-            data_frame=your_comment_active_days_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Days you actively commented",
-                "nl": "Dagen waarop je actief commentaren hebt geplaatst",
-            }),
-            description=props.Translatable({
-                "en": "This table indicates the days on which you made comments on Facebook.",
-                "nl": "Deze tabel toont de dagen waarop je commentaren op Facebook hebt geplaatst.",
-            }),
-        ),
-        d3i_props.PropsUIPromptConsentFormTableViz(
-            id="facebook_your_pages",
-            data_frame=your_pages_to_df(facebook_zip),
-            title=props.Translatable({
-                "en": "Pages you manage",
-                "nl": "Pagina's die je beheert",
-            }),
-            description=props.Translatable({
-                "en": "This table lists the Facebook Pages that you administer.",
-                "nl": "Deze tabel toont de Facebookpagina's die je beheert.",
-            }),
-        ),
-    ]
-    return [table for table in tables if not table.data_frame.empty] """
 
-# landr = likes_and_reactions_to_df(facebook_zip)
+# ── HTML extraction functions ────────────────────────────────────────────────
+
+def _detect_format(facebook_zip: str) -> str:
+    """
+    Detect whether a Facebook zip export is in JSON or HTML format.
+    Returns 'html' if HTML files outnumber JSON files, otherwise 'json'.
+    """
+    try:
+        with zipfile.ZipFile(facebook_zip, "r") as zf:
+            names = zf.namelist()
+        json_count = sum(1 for f in names if f.endswith(".json"))
+        html_count = sum(1 for f in names if f.endswith(".html"))
+        if html_count > json_count:
+            return "html"
+    except Exception as e:
+        logger.error("Could not detect format: %s", e)
+    return "json"
+
+
+def recently_viewed_html_to_df(facebook_zip: str) -> pd.DataFrame:
+    """Extract recently viewed items from a Facebook HTML export zip."""
+    b = eh.extract_file_from_zip(facebook_zip, "recently_viewed.html")
+    items = eh.read_html_items_from_bytes(b)
+
+    out = pd.DataFrame()
+    datapoints = []
+
+    try:
+        for texts in items:
+            if not texts:
+                continue
+            timestamp_str = ""
+            name_texts = []
+            for t in texts:
+                if _TIMESTAMP_RE.match(t):
+                    timestamp_str = _parse_facebook_html_timestamp(t)
+                else:
+                    name_texts.append(t)
+            if name_texts or timestamp_str:
+                name = eh.fix_latin1_string(" ".join(name_texts))
+                datapoints.append(("", name, "", timestamp_str, ""))
+
+        out = pd.DataFrame(
+            datapoints,
+            columns=["Watched", "Name", "Link", "Date", "Watch Time (seconds)"],
+        )
+    except Exception as e:
+        logger.error("Exception caught: %s", e)
+
+    return out
+
+
+def likes_and_reactions_html_to_df(facebook_zip: str) -> pd.DataFrame:
+    """
+    Extract likes and reactions from a Facebook HTML export zip.
+    Iterates over likes_and_reactions_1.html, likes_and_reactions_2.html, etc.
+    Returns DataFrame with Timestamp, Media, Reaction, URL, and Name columns.
+    """
+    datapoints = []
+    i = 1
+
+    while True:
+        b = eh.extract_file_from_zip(facebook_zip, f"likes_and_reactions_{i}.html")
+        if not b.getvalue():
+            break
+
+        items = eh.read_html_items_from_bytes(b)
+        try:
+            for texts in items:
+                if not texts:
+                    continue
+                timestamp_str = ""
+                content_texts = []
+                for t in texts:
+                    if _TIMESTAMP_RE.match(t):
+                        timestamp_str = _parse_facebook_html_timestamp(t)
+                    else:
+                        content_texts.append(t)
+
+                content = " ".join(content_texts)
+                reaction = None
+                m = re.search(r"reacted (\w+) to", content, re.IGNORECASE)
+                if m:
+                    reaction = m.group(1)
+
+                if timestamp_str or content:
+                    datapoints.append((timestamp_str, "0", reaction, None, None))
+
+        except Exception as e:
+            logger.error("Exception caught: %s", e)
+
+        i += 1
+
+    if not datapoints:
+        return pd.DataFrame()
+
+    return pd.DataFrame(
+        datapoints, columns=["Timestamp", "Media", "Reaction", "URL", "Name"]
+    )
+
+
+def who_youve_followed_html_to_df(facebook_zip: str) -> pd.DataFrame:
+    """Extract followed accounts from a Facebook HTML export zip."""
+    b = eh.extract_file_from_zip(facebook_zip, "who_you've_followed.html")
+    items = eh.read_html_items_from_bytes(b)
+
+    out = pd.DataFrame()
+    datapoints = []
+
+    try:
+        for texts in items:
+            if not texts:
+                continue
+            timestamp_str = ""
+            name_texts = []
+            for t in texts:
+                if _TIMESTAMP_RE.match(t):
+                    timestamp_str = _parse_facebook_html_timestamp(t)
+                else:
+                    name_texts.append(t)
+            if name_texts:
+                name = eh.fix_latin1_string(" ".join(name_texts))
+                datapoints.append((name, timestamp_str))
+
+        out = pd.DataFrame(datapoints, columns=["Name", "Timestamp"])
+
+    except Exception as e:
+        logger.error("Exception caught: %s", e)
+
+    return out
+
+
+# ── Main extraction entry point ──────────────────────────────────────────────
 
 def extraction(facebook_zip: str) -> list[d3i_props.PropsUIPromptConsentFormTableViz]:
-    
-    landr = likes_and_reactions_to_df(facebook_zip)
-    follows = who_youve_followed_to_df(facebook_zip)
+    fmt = _detect_format(facebook_zip)
+
+    if fmt == "html":
+        landr = likes_and_reactions_html_to_df(facebook_zip)
+        follows = who_youve_followed_html_to_df(facebook_zip)
+        viewed = recently_viewed_html_to_df(facebook_zip)
+    else:
+        landr = likes_and_reactions_to_df(facebook_zip)
+        follows = who_youve_followed_to_df(facebook_zip)
+        viewed = recently_viewed_to_df(facebook_zip)
 
     landr_filter = filter_likes_by_follows(landr, follows)
 
     tables = [
         d3i_props.PropsUIPromptConsentFormTableViz(
             id="facebook_recently_viewed",
-            data_frame=recently_viewed_to_df(facebook_zip),
+            data_frame=viewed,
             title=props.Translatable({
                 "en": "Facebook items you recently viewed",
                 "nl": "Facebook items die je recentelijk hebt bekeken",
@@ -1281,7 +983,6 @@ def extraction(facebook_zip: str) -> list[d3i_props.PropsUIPromptConsentFormTabl
         ),
         d3i_props.PropsUIPromptConsentFormTableViz(
             id="facebook_likes_and_reactions",
-            # data_frame=likes_and_reactions_to_df(facebook_zip),
             data_frame=landr_filter,
             title=props.Translatable({
                 "en": "Likes and reactions on Facebook",
@@ -1292,18 +993,6 @@ def extraction(facebook_zip: str) -> list[d3i_props.PropsUIPromptConsentFormTabl
                 "nl": "Deze tabel toont je likes en reacties op berichten, commentaren en andere content op Facebook.",
             }),
         ),
-#       d3i_props.PropsUIPromptConsentFormTableViz(
-#            id="facebook_who_youve_followed",
-#            data_frame=follows,
-#            title=props.Translatable({
-#                "en": "Who you follow",
-#                "nl": "Wie je volgt",
-#            }),
-#            description=props.Translatable({
-#                "en": "This table shows the Facebook profiles and pages you currently follow.",
-#                "nl": "Deze tabel toont de Facebook-profielen en -pagina's die je momenteel volgt.",
-#            }),
-#        ),
     ]
     return [table for table in tables if not table.data_frame.empty]
 
@@ -1311,10 +1000,10 @@ def extraction(facebook_zip: str) -> list[d3i_props.PropsUIPromptConsentFormTabl
 class FacebookFlow(FlowBuilder):
     def __init__(self, session_id: int):
         super().__init__(session_id, "Facebook")
-        
+
     def validate_file(self, file):
         return validate.validate_zip(DDP_CATEGORIES, file)
-        
+
     def extract_data(self, file_value, validation):
         return extraction(file_value)
 
